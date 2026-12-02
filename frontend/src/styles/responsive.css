@@ -1,0 +1,195 @@
+/* Responsive table container */
+.table-responsive {
+  overflow-x: auto;
+  margin-left: -1rem;
+  margin-right: -1rem;
+  padding-left: 1rem;
+  padding-right: 1rem;
+}
+
+@media (min-width: 640px) {
+  .table-responsive {
+    margin-left: 0;
+    margin-right: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+.table-responsive table {
+  min-width: 100%;
+}
+
+/* Mobile card layout for tables */
+@media (max-width: 640px) {
+  .mobile-card-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .mobile-card-list .table-row-desktop {
+    display: none;
+  }
+
+  .mobile-card-list .table-card-mobile {
+    display: block;
+  }
+}
+
+@media (min-width: 641px) {
+  .mobile-card-list .table-card-mobile {
+    display: none;
+  }
+
+  .mobile-card-list .table-row-desktop {
+    display: table-row;
+  }
+}
+
+/* Responsive modal */
+@media (max-width: 640px) {
+  .modal-content {
+    width: calc(100% - 2rem);
+    max-height: 80vh;
+    margin: 1rem;
+  }
+}
+
+/* Responsive grid */
+.grid-responsive {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+@media (min-width: 640px) {
+  .grid-responsive {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (min-width: 1024px) {
+  .grid-responsive {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+/* Hide on mobile */
+@media (max-width: 640px) {
+  .hide-mobile {
+    display: none;
+  }
+}
+
+/* Show only on mobile */
+@media (min-width: 641px) {
+  .show-mobile-only {
+    display: none;
+  }
+}
+
+/* Responsive sidebar overlay */
+@media (max-width: 768px) {
+  .sidebar-overlay {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.5);
+    z-index: 40;
+  }
+}
+
+/* Stat grid responsive */
+.stat-grid-responsive {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.75rem;
+}
+
+@media (min-width: 640px) {
+  .stat-grid-responsive {
+    gap: 1rem;
+  }
+}
+
+@media (min-width: 768px) {
+  .stat-grid-responsive {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+/* Billing summary grid */
+.billing-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+@media (min-width: 640px) {
+  .billing-summary-grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.5rem;
+  }
+}
+
+/* Billing plan grid */
+.billing-plan-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.5rem;
+}
+
+@media (min-width: 640px) {
+  .billing-plan-grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2rem;
+  }
+}
+
+/* Page header actions */
+.page-header-actions {
+  width: 100%;
+}
+
+@media (min-width: 641px) {
+  .page-header-actions {
+    width: auto;
+  }
+}
+
+/* Filter buttons horizontal scroll on mobile */
+.filter-buttons {
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  padding-bottom: 0.5rem;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (min-width: 641px) {
+  .filter-buttons {
+    flex-wrap: wrap;
+  }
+}
+
+/* Detail grid */
+.detail-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.75rem;
+}
+
+@media (min-width: 640px) {
+  .detail-grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1rem;
+  }
+}
+
+/* Better tap targets on mobile */
+@media (max-width: 640px) {
+  button,
+  a,
+  [role="button"] {
+    min-height: 44px;
+  }
+}

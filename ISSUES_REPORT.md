@@ -1,0 +1,164 @@
+# AMR Project - Known Issues Report
+
+## Executive Summary
+
+This report documents issues identified during the 2026-04-07 session. The core application is functional, but several areas need attention.
+
+---
+
+## 1. BIOMETRIC AUTHENTICATION (Critical)
+
+**Status:** BROKEN - Feature non-functional
+
+**Issue:** WebAuthn/Touch ID enrollment fails with HTTP 500 errors
+
+**Error:** `UnexpectedRPIDHash: Unexpected RP ID hash`
+
+**Root Cause:** Multiple issues in the WebAuthn implementation:
+- Credential encoding mismatch between frontend (base64url) and what library expects
+- RP ID validation failing - browser sends one value, server expects another
+- Library (`@simplewebauthn/server`) credential parsing issues
+
+**Location:** 
+- Backend: `/backend/src/services/webauthn-service.ts`
+- Frontend: `/frontend/src/services/webauthn-service.ts`
+
+**Effort to Fix:** High - Requires dedicated debugging with the specific library version
+
+---
+
+## 2. BACKEND TESTS (Critical - Needs Fix)
+
+**Status:** BROKEN - All test suites fail
+
+**Issues Found:**
+
+| Test File | Problem |
+|-----------|---------|
+| `tests/integration.test.ts` | Uses `passwordHash` (should be `password`), wrong service method names, incorrect types |
+| `tests/auth-service.test.ts` | Imports from `vitest` but runs with `jest` - incompatible |
+| `tests/scenario-integration.test.ts` | No actual test cases defined |
+| `tests/phase-2-integration.test.ts` | No actual test cases defined |
+
+**Location:** `/backend/tests/`
+
+**Effort to Fix:** Medium - Requires updating test cases to match current API
+
+---
+
+## 3. DOCUMENTATION BLOAT (High - Needs Cleanup)
+
+**Status:** PROBLEM - 100+ markdown files in project root
+
+**Issue:** The project has extensive documentation files that indicate:
+- Process being documented instead of code being self-documenting
+- Multiple parallel documentation systems
+- No single source of truth
+
+**Key Files to Review:**
+- `QUICK_START.md` - Updated during session (correct credentials now)
+- Multiple deployment guides (appears redundant)
+- Phase-by-phase reports (historical, could be archived)
+
+**Location:** `/AMR/*.md`
+
+**Effort to Fix:** Low - Manual cleanup needed, but not critical
+
+---
+
+## 4. ANALYTICS SERVICE (Resolved)
+
+**Status:** ✅ FIXED
+
+**Issue:** `db is not defined` error in analytics service
+
+**Fix Applied:** Changed all `db.user.count()` to `prisma.user.count()`
+
+**Verification:**
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:3000/api/analytics/summary
+# Returns: {"status":"success","data":{...}}
+```
+
+---
+
+## 5. QUICK START GUIDE (Resolved)
+
+**Status:** ✅ FIXED
+
+**Issue:** Seeded credentials didn't match documentation
+
+**Original:** `admin@amr.com` / `Admin123!`
+**Correct:** `admin@amr.mw` / `admin123`
+
+**Also seeded:**
+- `finance@amr.mw` / `finance123`
+- `viewer@amr.mw` / `viewer123`
+
+---
+
+## 6. CODE QUALITY ISSUES (Medium)
+
+### 6.1 Hardcoded Values
+Multiple places use hardcoded `localhost` instead of configurable values:
+- WebAuthn service (now partially fixed with localhost-safe logic)
+- Various service files
+
+### 6.2 Inconsistent Naming
+- Mixed usage of `db` vs `prisma` variable names (mostly resolved)
+- Inconsistent error handling patterns (some routes use `asyncHandler`, some don't)
+
+### 6.3 Missing Error Handling
+- Some routes don't handle errors consistently
+- WebAuthn routes had middleware issues (authenticateWithErrorHandling pattern)
+
+---
+
+## CURRENT SYSTEM STATUS
+
+| Component | Status | URL |
+|-----------|--------|-----|
+| Frontend | ✅ Running | http://localhost:5173 |
+| Backend | ✅ Running | http://localhost:3000 |
+| PostgreSQL | ✅ Running | localhost:5432 |
+| Redis | ✅ Running | localhost:6379 |
+| Grafana | ✅ Running | http://localhost:3001 |
+
+---
+
+## RECOMMENDATIONS
+
+### Immediate (P0)
+1. **Fix WebAuthn** - Engage with `@simplewebauthn/server` library docs/support for proper credential encoding
+2. **Fix Tests** - Either update tests to match current API or remove broken test suites
+
+### Short-term (P1)
+3. Clean up documentation - archive old phase reports, consolidate deployment guides
+4. Add integration tests for core functionality (login, batch creation, payment processing)
+
+### Medium-term (P2)
+5. Add comprehensive WebAuthn integration tests
+6. Standardize error handling across all routes
+7. Add configuration system for hardcoded values like RP_ID
+
+---
+
+## SESSION ACTIVITY LOG
+
+| Time | Activity |
+|------|----------|
+| Session Start | Site running (Docker) |
+| 01:30 | Fixed analytics service (`db` → `prisma`) |
+| 01:42 | Fixed analytics after restart |
+| 05:19+ | WebAuthn debugging begins |
+| 05:33 | Frontend base64url fix applied |
+| 07:35 | Backend RP ID fix applied |
+| 08:07 | Full rebuild (no cache) |
+| 08:56 | Applied Copilot-provided fixes |
+| 09:26 | Tests investigated - multiple broken |
+| 09:36 | QUICK_START.md updated |
+
+---
+
+*Report generated: 2026-04-07*
+*Generated by: opencode*

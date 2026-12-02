@@ -1,0 +1,1015 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  ADMIN
+  FINANCE
+  VIEWER
+}
+
+enum BatchStatus {
+  DRAFT
+  UPLOADED
+  PENDING_APPROVAL
+  APPROVED
+  PROCESSING
+  PARTIAL
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  SENT
+  CONFIRMED
+  FAILED
+  RECONCILED
+}
+
+enum ReconciliationStatus {
+  MATCHED
+  UNMATCHED
+  DISCREPANCY
+  PENDING
+}
+
+enum SubscriptionPlan {
+  FREE
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  TRIALING
+}
+
+enum InvoiceStatus {
+  DRAFT
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+}
+
+enum TwoFactorMethod {
+  EMAIL_OTP
+  AUTHENTICATOR_APP
+}
+
+enum ProviderType {
+  AIRTEL_MONEY
+  TNM_MPAMBA
+  BANK_AGGREGATOR
+  USSD_GATEWAY
+}
+
+// ============================================================================
+// AUTH & USERS
+// ============================================================================
+
+model User {
+  id             String       @id @default(cuid())
+  email          String       @unique
+  password       String // bcrypt hashed
+  firstName      String
+  lastName       String
+  role           UserRole     @default(VIEWER)
+  isActive       Boolean      @default(true)
+  organizationId String       @default("default-org") // Make required with sensible default
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  // Relations
+  batches              Batch[]
+  auditLogs            AuditLog[]
+  sessions             Session[]
+  webauthnCredentials  WebAuthnCredential[]    @relation("webauthnCredentials")
+  twoFactorAuth        TwoFactorAuth?
+  loginAttempts        LoginAttempt[]
+  csvTemplates         UserCsvTemplate[]
+  schedules            BatchSchedule[]
+  notifications        Notification[]
+  notificationPrefs    NotificationPreference?
+  webhooks             WebhookEndpoint[]
+  featureFlagOverrides FeatureFlagOverride[]
+  approvals            BatchApproval[]
+
+  @@index([email])
+  @@index([role])
+  @@index([organizationId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([token])
+}
+
+// ============================================================================
+// WEBAUTHN / BIOMETRIC AUTHENTICATION
+// ============================================================================
+
+model WebAuthnCredential {
+  id                  String    @id @default(cuid())
+  userId              String
+  user                User      @relation("webauthnCredentials", fields: [userId], references: [id], onDelete: Cascade)
+  credentialId        Bytes     @unique // The public credential ID returned from authenticator
+  credentialPublicKey Bytes // The public key for verification
+  signCount           Int       @default(0) // Counter for clone detection
+  transports          String[] // e.g., ["usb", "internal", "nfc", "ble"]
+  deviceName          String? // User-friendly name (e.g., "MacBook Pro")
+  aaguid              String? // Authenticator AAGUID
+  isBackupEligible    Boolean   @default(false)
+  isBackupState       Boolean   @default(false)
+  isUserVerifying     Boolean   @default(true)
+  createdAt           DateTime  @default(now())
+  lastUsedAt          DateTime?
+  updatedAt           DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([credentialId])
+}
+
+model WebAuthnChallenge {
+  id        String   @id @default(cuid())
+  userId    String   @db.Text
+  challenge Bytes // The challenge bytes sent to authenticator
+  type      String // "registration" or "authentication"
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// ============================================================================
+// BATCH & PAYMENT MANAGEMENT
+// ============================================================================
+
+model Batch {
+  id               String       @id @default(cuid())
+  name             String
+  description      String?
+  organizationId   String       @default("default-org") // Multi-tenancy isolation
+  organization     Organization @relation("BatchToOrganization", fields: [organizationId], references: [id], onDelete: Cascade)
+  status           BatchStatus  @default(DRAFT)
+  fileName         String?
+  fileSize         Int?
+  totalCount       Int          @default(0) // Total payment items in batch
+  successCount     Int          @default(0) // Successfully sent
+  failureCount     Int          @default(0) // Failed to send
+  totalAmount      Decimal      @default(0) @db.Decimal(15, 2) // Total amount in batch
+  processedAmount  Decimal      @default(0) @db.Decimal(15, 2) // Successfully processed amount
+  createdBy        String
+  creator          User         @relation(fields: [createdBy], references: [id])
+  providerId       String? // FK to Provider - which payment provider to use
+  provider         Provider?    @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  startedAt        DateTime? // When batch processing started
+  completedAt      DateTime? // When batch processing completed
+  errorMessage     String? // Error message if batch failed
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  processedAt      DateTime?
+  flaggedForReview Boolean      @default(false) // Flagged by fraud detection for manual review
+  fraudRiskScore   Int? // Fraud risk score (0-100)
+
+  // Relations
+  items     BatchItem[]
+  payments  Payment[]
+  report    Report?
+  importLog CsvImportLog?
+  approvals BatchApproval[]
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([createdBy])
+  @@index([providerId])
+  @@index([createdAt])
+}
+
+model BatchItem {
+  id                    String        @id @default(cuid())
+  batchId               String
+  batch                 Batch         @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  phoneNumber           String
+  phoneNumberSearchHash String? // HMAC hash for encrypted phone lookups
+  amount                Decimal       @db.Decimal(15, 2) // MWK amount
+  reference             String // Unique reference for tracking
+  status                PaymentStatus @default(PENDING)
+  errorMessage          String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  // Relations
+  payment        Payment?
+  reconciliation Reconciliation?
+
+  @@unique([batchId, reference])
+  @@index([batchId])
+  @@index([status])
+  @@index([phoneNumber])
+  @@index([phoneNumberSearchHash])
+}
+
+model Payment {
+  id                    String        @id @default(cuid())
+  batchId               String
+  batch                 Batch         @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  organizationId        String        @default("default-org") // Multi-tenancy isolation (inherited from batch)
+  organization          Organization  @relation("PaymentToOrganization", fields: [organizationId], references: [id], onDelete: Cascade)
+  batchItemId           String        @unique
+  batchItem             BatchItem     @relation(fields: [batchItemId], references: [id], onDelete: Cascade)
+  phoneNumber           String
+  phoneNumberSearchHash String? // HMAC hash for encrypted phone lookups
+  amount                Decimal       @db.Decimal(15, 2)
+  transactionId         String? // Provider's transaction ID
+  providerId            String? // Which provider processed this payment
+  provider              Provider?     @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  status                PaymentStatus @default(PENDING)
+  sentAt                DateTime? // When payment was sent to provider
+  processedAt           DateTime? // When payment was processed/confirmed
+  confirmedAt           DateTime?
+  errorCode             String?
+  errorMessage          String?
+  gatewayResponse       Json? // Store full gateway response (deprecated - use providerResponse)
+  providerResponse      Json? // Store provider-specific response data
+  lastStatusCheckAt     DateTime? // Last time we checked status with provider
+  smsLogs               SMSLog[] // SMS logs related to this payment
+
+  // ===== Retry & Failure Recovery =====
+  retryCount       Int       @default(0) // Number of retry attempts
+  maxRetries       Int       @default(3) // Maximum retry attempts allowed
+  nextRetryAt      DateTime? // When next retry is scheduled
+  lastRetryAt      DateTime? // When last retry was attempted
+  retryReason      String? // Why the last retry was triggered
+  retryStrategy    String    @default("exponential") // exponential, linear, fixed
+  backoffDelayMs   Int       @default(1000) // Initial backoff delay in ms
+  failureReasons   Json? // Array of failure reasons from each attempt
+  isDeadLettered   Boolean   @default(false) // Moved to dead-letter queue
+  deadLetteredAt   DateTime? // When moved to dead-letter queue
+  deadLetterReason String? // Why moved to dead-letter queue
+  recoveryAttempt  Boolean   @default(false) // Is this a recovery attempt
+  fallbackProvider String? // Alternative provider to try for recovery
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  reconciliation Reconciliation?
+  retryHistory   PaymentRetryLog[]
+
+  @@index([organizationId])
+  @@index([batchId])
+  @@index([batchItemId])
+  @@index([status])
+  @@index([transactionId])
+  @@index([phoneNumber])
+  @@index([phoneNumberSearchHash])
+  @@index([providerId])
+  @@index([nextRetryAt])
+  @@index([isDeadLettered])
+  @@index([retryCount])
+}
+
+// ============================================================================
+// PROVIDERS (Payment Gateway Integrations)
+// ============================================================================
+
+model Provider {
+  id                 String       @id @default(cuid())
+  type               ProviderType
+  name               String // Display name (e.g., "Airtel Money Malawi")
+  enabled            Boolean      @default(true)
+  isDefault          Boolean      @default(false) // Default provider for new batches
+  apiUrl             String // Base API URL
+  credentials        Json // Encrypted credentials (apiKey, merchantId, etc.)
+  webhookSecret      String? // Secret for validating webhook signatures
+  webhookUrl         String? // URL where provider sends webhooks
+  rateLimit          Json? // Rate limiting config {requestsPerSecond, maxRetries, retryDelayMs}
+  metadata           Json? // Provider-specific configuration
+  logoUrl            String? // Logo/icon URL for UI
+  description        String? // Description for Settings UI
+  supportedCountries String[]     @default([]) // ISO country codes supported
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  lastHealthCheck    DateTime? // Last time we checked provider health
+  healthStatus       String       @default("OFFLINE") // HEALTHY, DEGRADED, or OFFLINE
+
+  // Relations
+  batches    Batch[]
+  payments   Payment[]
+  healthLogs ProviderHealthLog[]
+  settings   ProviderSetting[]
+  smsLogs    SMSLog[]
+
+  @@unique([type, name]) // One provider instance per type+name combo
+  @@index([enabled])
+  @@index([isDefault])
+  @@index([type])
+}
+
+// ============================================================================
+// SMS GATEWAY & FALLBACK SYSTEM
+// ============================================================================
+
+model SMSLog {
+  id          String    @id @default(cuid())
+  direction   String // "INCOMING" | "OUTGOING"
+  provider    String // "AIRTEL", "MPAMBA", "TNM", etc.
+  providerId  String?
+  providerRel Provider? @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  fromNumber  String? // Sender (for incoming SMS)
+  toNumber    String? // Recipient (for outgoing SMS)
+  message     String    @db.Text
+  messageId   String? // SMS gateway message ID (for tracking delivery)
+  status      String // "QUEUED", "SENT", "DELIVERED", "FAILED", "PARSED"
+  parsed      Boolean   @default(false)
+  parsedData  Json? // Parsed SMS content { reference, amount, status, timestamp }
+
+  // Link to payment
+  paymentId String?
+  payment   Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  // Error tracking
+  errorMessage String?
+  errorCode    String?
+  retryCount   Int       @default(0)
+  nextRetryAt  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([paymentId])
+  @@index([messageId])
+  @@index([status])
+  @@index([direction])
+  @@index([provider])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// PAYMENT RETRY & FAILURE RECOVERY
+// ============================================================================
+
+model PaymentRetryLog {
+  id        String  @id @default(cuid())
+  paymentId String
+  payment   Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  attemptNumber Int // 1-based attempt number
+  retryStrategy String // exponential, linear, fixed
+  delayMs       Int // Delay before this retry (ms)
+  triggeredBy   String // "auto", "manual", "recovery"
+  triggeredAt   DateTime @default(now())
+
+  // Request details
+  providerId  String?
+  provider    String? // Provider name at time of retry
+  phoneNumber String
+  amount      Decimal @db.Decimal(15, 2)
+
+  // Response details
+  startedAt        DateTime?
+  completedAt      DateTime?
+  statusCode       Int?
+  responseCode     String?
+  responseMessage  String?
+  providerResponse Json?
+
+  // Result
+  success      Boolean @default(false)
+  errorCode    String?
+  errorMessage String?
+
+  createdAt DateTime @default(now())
+
+  @@index([paymentId])
+  @@index([attemptNumber])
+  @@index([triggeredBy])
+  @@index([success])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// RECONCILIATION
+// ============================================================================
+
+model Reconciliation {
+  id                String               @id @default(cuid())
+  batchItemId       String               @unique
+  batchItem         BatchItem            @relation(fields: [batchItemId], references: [id], onDelete: Cascade)
+  paymentId         String               @unique
+  payment           Payment              @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  status            ReconciliationStatus @default(PENDING)
+  intendedAmount    Decimal              @db.Decimal(15, 2)
+  actualAmount      Decimal?             @db.Decimal(15, 2)
+  discrepancy       Decimal?             @db.Decimal(15, 2) // intendedAmount - actualAmount
+  discrepancyReason String?
+  notes             String?
+  resolvedAt        DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  @@index([batchItemId])
+  @@index([paymentId])
+  @@index([status])
+}
+
+// ============================================================================
+// BATCH APPROVAL (Maker-Checker Workflow)
+// ============================================================================
+
+model BatchApproval {
+  id        String   @id @default(cuid())
+  batchId   String
+  batch     Batch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  userId    String // The user who approved/rejected
+  user      User     @relation(fields: [userId], references: [id])
+  decision  String // "APPROVED" or "REJECTED"
+  notes     String?
+  createdAt DateTime @default(now())
+
+  @@index([batchId])
+  @@index([userId])
+  @@index([decision])
+}
+
+// ============================================================================
+// REPORTS
+// ============================================================================
+
+model Report {
+  id             String   @id @default(cuid())
+  batchId        String   @unique
+  batch          Batch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  totalItems     Int
+  successCount   Int
+  failureCount   Int
+  successRate    Decimal  @db.Decimal(5, 2) // Percentage
+  totalAmount    Decimal  @db.Decimal(15, 2)
+  matchedCount   Int      @default(0)
+  unmatchedCount Int      @default(0)
+  discrepancies  Int      @default(0)
+  excelPath      String? // Path to generated Excel report
+  pdfPath        String? // Path to generated PDF report
+  generatedAt    DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([batchId])
+}
+
+// ============================================================================
+// AUDIT & LOGGING
+// ============================================================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String // e.g., "BATCH_CREATED", "PAYMENT_SENT", "RECONCILIATION_MATCHED"
+  resource   String // e.g., "Batch", "Payment", "Reconciliation"
+  resourceId String
+  changes    Json? // Store what changed (old values vs new)
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([resourceId])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// SYSTEM CONFIGURATION
+// ============================================================================
+
+model SystemConfig {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([key])
+}
+
+// ============================================================================
+// SUBSCRIPTIONS & BILLING
+// ============================================================================
+
+model Organization {
+  id                      String             @id @default(cuid())
+  name                    String
+  slug                    String             @unique
+  plan                    SubscriptionPlan   @default(FREE)
+  subscriptionStatus      SubscriptionStatus @default(ACTIVE)
+  monthlyTransactionUsage Int                @default(0)
+  monthlyTransactionLimit Int                @default(100) // FREE plan default
+  stripeCustomerId        String?
+  stripeSubscriptionId    String?
+  currentPeriodStart      DateTime?
+  currentPeriodEnd        DateTime?
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+
+  // Relations
+  users                User[]
+  batches              Batch[]               @relation("BatchToOrganization")
+  payments             Payment[]             @relation("PaymentToOrganization")
+  invoices             Invoice[]
+  usageRecords         UsageRecord[]
+  featureFlagOverrides FeatureFlagOverride[]
+  whiteLabelSettings   WhiteLabelSettings?
+  providerStatements   ProviderStatement[]
+
+  @@index([slug])
+  @@index([plan])
+  @@index([subscriptionStatus])
+}
+
+// ============================================================================
+// WHITE-LABEL & TENANT SETTINGS (Week 4)
+// ============================================================================
+
+model WhiteLabelSettings {
+  id             String       @id @default(cuid())
+  organizationId String       @unique
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // Branding
+  logoUrl            String? // Logo image URL
+  faviconUrl         String? // Favicon URL
+  primaryColor       String  @default("#0066cc") // Hex color
+  secondaryColor     String  @default("#f0f0f0") // Hex color
+  accentColor        String  @default("#00cc00") // Hex color
+  companyName        String? // Display name override
+  companyDescription String? // Company description
+
+  // Domain & Hosting
+  customDomain         String? @unique // e.g., payments.mycompany.com
+  customDomainVerified Boolean @default(false)
+  tlsCertificate       String? // Self-signed or provided cert (PEM format, encrypted)
+
+  // Email Settings
+  supportEmailAddress String? // Customer support email
+  senderEmailName     String? @default("Mobile Money Operations")
+  senderEmailAddress  String? // From address for emails
+
+  // Features
+  hideMMOPBranding Boolean @default(false) // Hide "Powered by MMOP"
+  customFooterText String? // Custom footer HTML
+  customCss        String? // Custom CSS overrides (sanitized)
+
+  // Authorization
+  createdBy  String
+  approvedAt DateTime?
+  approvedBy String?
+
+  // Audit
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organizationId])
+  @@index([customDomain])
+}
+
+model Invoice {
+  id              String        @id @default(cuid())
+  organizationId  String
+  organization    Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invoiceNumber   String        @unique
+  stripeInvoiceId String?
+  amount          Decimal       @db.Decimal(15, 2)
+  currency        String        @default("USD")
+  status          InvoiceStatus @default(DRAFT)
+  description     String?
+  itemizedCharges Json? // Store line items
+  paidAt          DateTime?
+  dueDate         DateTime
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([dueDate])
+}
+
+model UsageRecord {
+  id               String       @id @default(cuid())
+  organizationId   String
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  year             Int
+  month            Int
+  transactionCount Int          @default(0)
+  totalAmount      Decimal      @default(0) @db.Decimal(15, 2)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@unique([organizationId, year, month])
+  @@index([organizationId])
+}
+
+model PlanLimit {
+  id              String           @id @default(cuid())
+  plan            SubscriptionPlan @unique
+  priceMonthly    Decimal          @db.Decimal(10, 2)
+  maxUsers        Int
+  maxTransactions Int? // null = unlimited
+  maxBatchSize    Int
+  maxProviders    Int // 0 = no providers, null = unlimited
+  apiAccess       Boolean          @default(false)
+  whiteLabel      Boolean          @default(false)
+  slaPercent      Decimal?         @db.Decimal(5, 2) // null = no SLA
+  features        String[] // List of feature keys included in this plan
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+// ============================================================================
+// ANALYTICS & METRICS
+// ============================================================================
+
+model DailyMetrics {
+  id                    String   @id @default(cuid())
+  date                  DateTime
+  totalPayments         Int      @default(0)
+  totalAmount           Decimal  @default(0) @db.Decimal(15, 2)
+  successCount          Int      @default(0)
+  failureCount          Int      @default(0)
+  successRate           Decimal  @default(0) @db.Decimal(5, 2)
+  reconciliationRate    Decimal  @default(0) @db.Decimal(5, 2)
+  averageProcessingTime Int      @default(0) // minutes
+  fraudRiskScore        Decimal  @default(0) @db.Decimal(5, 2)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@unique([date])
+  @@index([date])
+}
+
+model PaymentAnalytics {
+  id                     String   @id @default(cuid())
+  period                 String // "daily", "weekly", "monthly"
+  startDate              DateTime
+  endDate                DateTime
+  totalTransactions      Int
+  successfulTransactions Int
+  failedTransactions     Int
+  totalAmountProcessed   Decimal  @db.Decimal(15, 2)
+  averageTransactionTime Int // minutes
+  fraudDetectionScore    Decimal  @db.Decimal(5, 2)
+  createdAt              DateTime @default(now())
+
+  @@unique([period, startDate])
+  @@index([period])
+}
+
+// ============================================================================
+// TWO-FACTOR AUTHENTICATION
+// ============================================================================
+
+model TwoFactorAuth {
+  id          String          @id @default(cuid())
+  userId      String          @unique
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  secret      String? // TOTP secret (encrypted)
+  method      TwoFactorMethod @default(EMAIL_OTP)
+  isEnabled   Boolean         @default(false)
+  backupCodes String[] // JSON array of encrypted backup codes
+  verifiedAt  DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([userId])
+}
+
+model LoginAttempt {
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ipAddress         String?
+  userAgent         String?
+  success           Boolean
+  failureReason     String?
+  requiresTwoFactor Boolean  @default(false)
+  createdAt         DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// PHASE 1: MULTI-PROVIDER & TEMPLATES
+// ============================================================================
+
+// Enhanced provider settings for multi-provider support
+model ProviderHealthLog {
+  id           String   @id @default(cuid())
+  providerId   String
+  provider     Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  status       String // "healthy", "degraded", "down"
+  responseTime Int? // milliseconds
+  successCount Int      @default(0)
+  failureCount Int      @default(0)
+  uptime       Float    @default(100.0) // percentage
+  successRate  Float    @default(100.0) // percentage
+  requestCount Int      @default(0)
+  errorDetails Json? // Store error types for debugging
+  timestamp    DateTime @default(now())
+
+  @@index([providerId])
+  @@index([timestamp])
+  @@index([status])
+}
+
+// Provider-specific settings (credentials, API keys, limits)
+model ProviderSetting {
+  id          String   @id @default(cuid())
+  providerId  String
+  provider    Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  key         String // "api_key", "merchant_id", "rate_limit", etc.
+  value       String
+  description String?
+  isSecret    Boolean  @default(false) // For encryption in storage
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([providerId, key])
+  @@index([providerId])
+}
+
+// CSV Templates for batch imports
+model CsvTemplate {
+  id          String   @id @default(cuid())
+  name        String // "Monthly Payroll", "Vendor Payments", etc.
+  description String?
+  columns     Json // [ { name: "phone", type: "phone", required: true }, ... ]
+  sampleUrl   String? // URL to downloadable sample CSV
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  userTemplates UserCsvTemplate[]
+  schedules     BatchSchedule[]
+
+  @@unique([name])
+  @@index([isDefault])
+}
+
+// User-specific template preferences
+model UserCsvTemplate {
+  id         String      @id @default(cuid())
+  userId     String
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  templateId String
+  template   CsvTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  lastUsedAt DateTime?
+  createdAt  DateTime    @default(now())
+
+  @@unique([userId, templateId])
+  @@index([userId])
+}
+
+// ============================================================================
+// PHASE 2: CSV IMPORT & VALIDATION
+// ============================================================================
+
+model CsvImportLog {
+  id                 String               @id @default(cuid())
+  batchId            String               @unique
+  batch              Batch                @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  fileName           String
+  fileSize           Int
+  totalRows          Int
+  validRows          Int
+  warningRows        Int
+  errorRows          Int
+  processingMs       Int // Time taken to process
+  validationRules    Json? // Rules applied during validation
+  duplicateDetection Boolean              @default(true)
+  autoFixApplied     Json? // Track what was auto-fixed
+  status             String // "success", "partial", "failed"
+  errors             CsvValidationError[]
+  createdAt          DateTime             @default(now())
+
+  @@index([batchId])
+  @@index([createdAt])
+}
+
+model CsvValidationError {
+  id            String       @id @default(cuid())
+  importLogId   String
+  importLog     CsvImportLog @relation(fields: [importLogId], references: [id], onDelete: Cascade)
+  rowNumber     Int // Which row in CSV
+  columnName    String // Which column
+  errorType     String // "invalid_format", "duplicate", "out_of_range", etc.
+  errorMessage  String
+  suggestedFix  String? // How to fix it
+  originalValue String?
+  createdAt     DateTime     @default(now())
+
+  @@index([importLogId])
+  @@index([rowNumber])
+}
+
+// ============================================================================
+// PHASE 3: NOTIFICATIONS & SCHEDULING
+// ============================================================================
+
+model BatchSchedule {
+  id          String       @id @default(cuid())
+  name        String
+  description String?
+  templateId  String?
+  template    CsvTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  frequency   String // "once", "daily", "weekly", "monthly"
+  dayOfWeek   Int? // 0-6 for weekly
+  dayOfMonth  Int? // 1-31 for monthly
+  timeOfDay   String? // HH:mm format
+  nextRun     DateTime? // Next scheduled run
+  lastRun     DateTime?
+  isActive    Boolean      @default(true)
+  createdBy   String
+  creator     User         @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([isActive])
+  @@index([nextRun])
+  @@index([createdBy])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // "batch_complete", "provider_down", "large_batch", "error_threshold", "daily_summary"
+  title     String
+  message   String
+  channels  String[]  @default([]) // "in-app", "email", "sms"
+  isRead    Boolean   @default(false)
+  actionUrl String? // URL to navigate to when notification is clicked
+  data      Json? // Additional context (batchId, providerId, etc.)
+  createdAt DateTime  @default(now())
+  readAt    DateTime?
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([isRead])
+}
+
+model NotificationPreference {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Notification type preferences
+  batchCompleteEmail Boolean @default(true)
+  batchCompleteSms   Boolean @default(false)
+  providerDownEmail  Boolean @default(true)
+  providerDownSms    Boolean @default(true)
+  largeImportEmail   Boolean @default(true)
+  dailySummaryEmail  Boolean @default(false)
+
+  // General preferences
+  quietHoursStart String? // HH:mm
+  quietHoursEnd   String? // HH:mm
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model WebhookEndpoint {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  url          String
+  secret       String? // For signing webhook requests
+  events       String[] // ["batch.created", "transaction.success", etc.]
+  isActive     Boolean   @default(true)
+  lastFiredAt  DateTime?
+  failureCount Int       @default(0) // Track consecutive failures
+  lastStatus   Int? // HTTP status of last call (200, 500, etc.)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([userId])
+}
+
+// ============================================================================
+// FEATURE FLAGS (Week 3)
+// ============================================================================
+
+model FeatureFlag {
+  id String @id @default(cuid())
+
+  // Flag identification
+  key         String @unique // e.g., "ai_fraud_detection"
+  name        String
+  description String @db.Text
+
+  // Default behavior
+  defaultEnabled Boolean @default(false)
+
+  // Gradual rollout (0-100%)
+  rolloutPercent Int @default(0)
+
+  // Tier requirement (if set, only orgs on this tier+ can access)
+  requiredTier SubscriptionPlan?
+
+  // Feature category for UI organization
+  category String @default("general") // "core", "advanced", "enterprise", "beta"
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  overrides FeatureFlagOverride[]
+
+  @@index([key])
+  @@index([category])
+}
+
+model FeatureFlagOverride {
+  id String @id @default(cuid())
+
+  flagId String
+  flag   FeatureFlag @relation(fields: [flagId], references: [id], onDelete: Cascade)
+
+  // Override scope (at least one must be set)
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Override value
+  enabled Boolean
+
+  // Metadata
+  reason    String? // Why this override exists
+  createdBy String? // Admin who created this
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([flagId, organizationId, userId])
+  @@index([organizationId])
+  @@index([userId])
+  @@index([flagId])
+}
+
+// ============================================================================
+// PROVIDER STATEMENTS (Reconciliation Import)
+// ============================================================================
+
+model ProviderStatement {
+  id               String       @id @default(cuid())
+  organizationId   String
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider         String // "AIRTEL", "MPESA", "TNM"
+  phoneNumber      String
+  amount           Decimal      @db.Decimal(15, 2)
+  reference        String?
+  transactionDate  DateTime
+  status           String // "SUCCESS", "FAILED", "PENDING"
+  rawCsvRow        Json? // Store original CSV data
+  matchedPaymentId String? // If matched to a payment
+  matchedAt        DateTime?
+  createdAt        DateTime     @default(now())
+
+  @@index([organizationId])
+  @@index([phoneNumber])
+  @@index([reference])
+  @@index([matchedPaymentId])
+}
+
+// Add FeatureFlagOverride relationship to User
+// (Adding to existing User model below)
